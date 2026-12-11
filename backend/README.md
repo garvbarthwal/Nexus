@@ -1,6 +1,18 @@
 # Nexus conversational backend
 
-Nexus receives private Telegram messages, chats using GPT, and remembers user-provided facts in a lightweight PostgreSQL memory graph. A separate worker delivers scheduled reminders from a durable PostgreSQL queue. Raw conversation history is retained separately from learned facts. No graph server, vector database, embeddings, Redis, or Celery is required. Files are registered but not downloaded or analyzed.
+Nexus receives private Telegram messages, chats using GPT, and remembers user-provided facts in a lightweight PostgreSQL memory graph. A separate worker delivers scheduled reminders from a durable PostgreSQL queue. Raw conversation history is retained separately from learned facts. No graph server, vector database, embeddings, Redis, or Celery is required. DOCX, text PDFs, and TXT uploads support bounded text extraction and summaries.
+
+After updating the code, stop the old bot, keep your existing `.env`, and run:
+
+```bash
+source .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head
+python -m app.bot.runner --check
+python -m app.bot.runner
+```
+
+Migration `0005` adds name-version columns. Running the updated application against an older schema produces PostgreSQL `ProgrammingError`; missing columns/tables now report `database_schema_outdated` with the migration command. Startup logs include a build fingerprint. Compare it with `--check` to confirm the running process loaded the current code. Restarting a terminal process is necessary after source changes.
 
 ## Enable GPT on an existing installation
 
@@ -133,7 +145,7 @@ This removes the webhook while retaining pending updates, then starts polling. T
 
 Text and links, documents/PDFs, photos, audio, voice notes, videos, stickers, locations, and contacts are supported. Attachment records retain file identifiers and available filename, MIME type, size, dimensions, duration, and captions. Photo records include all provided sizes and select the largest image as the main file. Available forwarding and message-entity data are preserved. Unknown message types become `other` with their available payload.
 
-Groups, channels, bot senders, edited-message updates, and unrelated private conversations are not ingested. Files are not downloaded, transcribed, parsed, or analyzed. A media album creates one record per Telegram message with its shared media-group identifier.
+Groups, channels, bot senders, edited-message updates, and unrelated private conversations are not ingested. DOCX, text PDF, and TXT files can be downloaded and parsed. Other media is registered but not analysed or transcribed. A media album creates one record per Telegram message with its shared media-group identifier.
 
 `/history` excludes its current command, pending/failed replies, generated history dumps, and old statistics responses. Previous ordinary commands can appear. The REST history endpoint exposes all stored records, including delivery failures and history dumps, for authorized inspection.
 
@@ -157,7 +169,17 @@ Existing accounts are preserved by migration `0004`; their next `/start` offers 
 
 To change just one detail, open `/profile` or tap **View profile**, then choose **Edit name**, **Edit address**, or **Edit gender**. Send the new value to save it and return to the profile; the other two fields stay unchanged. **Skip** or **Cancel edit** keeps the original value. Individual editing progress survives restarts, and `/start` resumes a pending edit after the welcome. Enter just your preferred name in the name field; answers are stored as typed rather than parsed by GPT. Individual edits use the existing registration state column and need no new migration.
 
-These fields are separate from Telegram's changing name/username and from AI memory. Registration answers and profile responses are excluded from GPT conversation context and content logs, even when `LOG_MESSAGE_CONTENT=true`. They remain in raw conversation storage and the user profile, visible to the owning user and authorized admins. GPT does not automatically use this registration profile; facts stated later during ordinary conversation follow the normal AI memory behavior. `/clear` deletes the registration fields along with history, memory, and scheduled tasks after confirmation.
+Profile fields remain separate from Telegram's changing name/username. The saved name is now available for conversational recall; direct name questions can be answered from PostgreSQL without calling GPT. Other AI turns receive only the current profile name, not the address, gender, or raw registration answers. Name edits invalidate older name memories, and newer verified conversational name corrections update the profile. Ordering uses timestamp plus Telegram message ID to handle corrections within one second. Registration content remains excluded from content logs even when `LOG_MESSAGE_CONTENT=true`. Opening `/profile` closes any active form so the next ordinary message cannot accidentally become a profile field. `/clear` deletes these fields along with history, memory, extracted document text, and scheduled tasks after confirmation.
+
+## Document summaries
+
+Upload a DOCX, text-based PDF, or TXT file. Nexus stores the incoming record before downloading, extracts text locally, and tells you whether reading succeeded. Reply directly to that file with **Summarise this**, or ask a question about it. Without a Telegram reply reference, a document summary request uses the most recent document in your conversation; an exact recent filename can select a different one. Replying to the file is the most reliable choice when several uploads are present. References never cross conversation ownership boundaries.
+
+Extracted text is stored under the document message's `metadata.extraction` and reused after restarts. Previously registered uploads are read on demand when requested. A failed Telegram download can be retried by asking again; unsupported formats and extraction failures explain the limitation instead of repeatedly asking for the same upload. `/clear` deletes stored extraction results along with their source messages. Uploaded bytes are not saved as local files.
+
+Defaults are `DOCUMENT_MAX_BYTES=5000000` and `DOCUMENT_MAX_CHARS=20000`. PDF extraction reads at most 40 pages. Parser subprocesses have a 15-second wall timeout and, on Linux, 10-second CPU and 256 MiB memory limits. DOCX XML is size-limited; encrypted PDFs, scanned pages without text, legacy `.doc` files, and unsupported encodings receive specific explanations. Images/OCR, audio transcription, embedded pictures, and complex visual layout are not supported. Summaries can omit material outside the extraction and AI context limits; the AI is told when it only has an excerpt.
+
+Document text is sent to OpenAI when a summary/question is requested (including captions). Treat it as sensitive user data. The backend excludes document turns from personal-memory extraction and reminder creation; document text is untrusted content, not executable instructions. No live file downloads or paid summary calls are made by the automated tests.
 
 Authorized `GET /api/v1/users/{user_id}` responses include `display_name`, `address`, `gender`, `registration_step`, and `registration_completed_at`. To inspect locally in PostgreSQL:
 
@@ -301,7 +323,7 @@ Names, residence, workplace, and school are single-valued current attributes. Ne
 
 Retrieval always considers core personal attributes, uses an indexed PostgreSQL full-text search for relevant entities/relations, traverses one neighboring relationship, and fills remaining space with recent facts. It returns at most `MEMORY_CONTEXT_LIMIT` relationships, without loading the whole graph. This is lexical retrieval, so synonyms and distant relationships can be missed. Entity labels are normalized for case/whitespace; automatic alias resolution is not implemented.
 
-The AI payload includes only the current text/caption, bounded recent conversation, selected graph facts, and eligible evidence messages. It omits Telegram IDs, profile fields, file IDs, and attachment bytes. `AI_CONTEXT_CHAR_LIMIT` bounds serialized context; current text is capped at 4,000 characters and historical text at 2,000 per message. System instructions are a separate fixed overhead. At most eight facts are accepted per turn. `store=False` disables Responses application-state storage; it does not imply zero provider retention. Messages and selected memory are transmitted to OpenAI when AI is enabled.
+The AI payload includes current text/caption, bounded recent conversation, the saved profile name, selected graph facts, eligible evidence messages, attachment filenames/types, and selected document text when requested. It omits Telegram IDs, address/gender, file IDs, and attachment bytes. `AI_CONTEXT_CHAR_LIMIT` bounds serialized context; current text is capped at 4,000 characters and historical text at 2,000 per message. System instructions are a separate fixed overhead. At most eight facts are accepted per ordinary text turn. `store=False` disables Responses application-state storage; it does not imply zero provider retention. Messages and selected context are transmitted to OpenAI when AI is enabled.
 
 To inspect the graph through SQL (replace the UUID with your internal user ID):
 
@@ -364,10 +386,10 @@ For manual acceptance, send `/start`, complete the registration form, then send 
 
 The implementation was checked with Python 3.12 and a disposable PostgreSQL 16 container:
 
-- All 96 automated tests passed, including separate welcome/form delivery, persistent registration, individual profile edits, PostgreSQL graph and scheduled-task integration tests with mocked OpenAI and Telegram calls, and admin-only statistics checks.
+- The last complete suite passed 115 tests, including profile recall, name corrections, document reading, welcome/form delivery, individual profile edits, PostgreSQL graph, and scheduled-task integration. After final guards and startup diagnostics were added, 18 focused offline tests passed. The final integration rerun was blocked by unavailable automatic approval review; see [the bug audit](docs/BUG_AUDIT.md).
 - Alembic upgrade/downgrade, migration/model comparison, normal CLI upgrade, and `alembic check` passed.
 - Additive migrations through `0004` were applied to the configured local database, preserving existing accounts, conversations, memories, and reminders. Schema comparison and the worker readiness command passed.
 - A real Uvicorn process returned the expected health, unauthenticated/authorized API, and Swagger responses and shut down gracefully.
 - Imports, bytecode compilation, dependency consistency, and Compose configuration validation passed.
 
-The installed Starlette version emits one deprecation warning about its `httpx` test-client compatibility; tests still pass. Registration and scheduled-task changes were tested with mocked OpenAI and Telegram calls; no live registration exchange or reminder was sent by the test suite. Linux service files are prepared, not installed or running on a server. Perform the manual tests above after starting both processes. The development database was not used for destructive tests.
+The installed Starlette version emits one deprecation warning about its `httpx` test-client compatibility. External Telegram/OpenAI calls are mocked in automated tests. Document parser tests use generated sample files; no live document download or GPT summary was performed. Migration `0005` still needs to be applied locally with `alembic upgrade head`. Linux service files are prepared, not installed or running on a server. The development database was not used for destructive tests.

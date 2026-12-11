@@ -6,7 +6,7 @@ from types import FrameType
 
 from app.bot.client import create_bot
 from app.config import get_settings
-from app.db.database import check_database, create_database
+from app.db.database import check_database, create_database, database_error_hint
 from app.logging import configure_logging
 from app.repositories.task_repository import TaskRepository
 from app.worker.service import TaskWorker, worker_health
@@ -53,7 +53,10 @@ def main() -> None:
             # Cap send throughput and use an interruptible wait for graceful shutdown.
             stop.wait(1.1 if worked else settings.worker_poll_seconds)
     except Exception as error:
-        logger.error("task_worker_start_failed", extra={"fields": {"error_type": type(error).__name__}})
+        hint = database_error_hint(error)
+        logger.error("database_schema_outdated" if hint else "task_worker_start_failed", extra={"fields": {
+            "error_type": type(error).__name__, **({"action": hint} if hint else {}),
+        }})
         raise SystemExit(1) from None
     finally:
         if worker is not None:

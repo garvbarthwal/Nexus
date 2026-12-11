@@ -1,5 +1,6 @@
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.exc import ProgrammingError
 
 from app.config import Settings
 
@@ -18,3 +19,9 @@ def create_database(settings: Settings) -> tuple[Engine, sessionmaker[Session]]:
 def check_database(engine: Engine) -> None:
     with engine.connect() as connection:
         connection.execute(text("SELECT 1"))
+
+
+def database_error_hint(error: Exception) -> str | None:
+    if isinstance(error, ProgrammingError) and getattr(error.orig, "sqlstate", None) in {"42703", "42P01"}:
+        return "Database schema is outdated. Run: alembic upgrade head"
+    return None

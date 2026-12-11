@@ -6,7 +6,7 @@ from types import FrameType
 from app.bot.client import create_bot
 from app.bot.handlers import register_handlers
 from app.config import get_settings
-from app.db.database import check_database, create_database
+from app.db.database import check_database, create_database, database_error_hint
 from app.logging import configure_logging
 from app.services.message_service import MessageService
 from app.bot.documents import TelegramDocumentDownloader
@@ -56,7 +56,10 @@ def main() -> None:
         bot.infinity_polling(timeout=20, long_polling_timeout=20, skip_pending=False,
                              allowed_updates=["message", "callback_query"], logger_level=None)
     except Exception as error:
-        logger.error("worker_failed", extra={"fields": {"error_type": type(error).__name__}})
+        hint = database_error_hint(error)
+        logger.error("database_schema_outdated" if hint else "worker_failed", extra={"fields": {
+            "error_type": type(error).__name__, **({"action": hint} if hint else {}),
+        }})
         raise SystemExit(1) from None
     finally:
         bot.stop_polling()
