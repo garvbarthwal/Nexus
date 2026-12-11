@@ -30,7 +30,7 @@ def remembering_service(sessions, settings):
             name = message.content.removeprefix("My name is ")
             return GeneratedTurn(reply=f"Nice to meet you, {name}!", facts=[MemoryFact(
                 subject="user", relation="name", object=name, source_message_id=message_id, evidence=message.content)])
-        name = next((fact.object for fact in memories if fact.relation == "name"), None)
+        name = user.display_name or next((fact.object for fact in memories if fact.relation == "name"), None)
         return GeneratedTurn(reply=f"Your name is {name}." if name else "I don't know your name yet.", facts=[])
     responses.generate_turn = Mock(side_effect=generate)
     return MessageService(sessions, settings, responses), responses
@@ -43,8 +43,10 @@ def test_remembers_name_after_restart_and_beyond_history(sessions, settings):
         service.process(incoming(number, content="hello"))
     restarted, responses = remembering_service(sessions, settings.model_copy(update={"conversation_history_limit": 1}))
     assert restarted.process(incoming(5, content="What is my name?"))[0].text == "Your name is Garv."
+    responses.generate_turn.assert_not_called()
+    assert restarted.process(incoming(6, content="Do you remember me?"))[0].text == "Your name is Garv."
     assert len(responses.generate_turn.call_args.args[2]) == 1
-    assert "Garv" in restarted.process(incoming(6, content="/memories"))[0].text
+    assert "Garv" in restarted.process(incoming(7, content="/memories"))[0].text
 
 
 def test_openai_uses_existing_history_and_then_persistent_graph(sessions, settings):
@@ -58,7 +60,7 @@ def test_openai_uses_existing_history_and_then_persistent_graph(sessions, settin
         source = next((row for row in payload["source_messages"] if row["text"] == "My name is Garv"), None)
         facts = [MemoryFact(subject="user", relation="name", object="Garv", source_message_id=source["id"],
                             evidence=source["text"])] if source else []
-        assert source or any(row["object"] == "Garv" for row in payload["memories"])
+        assert source or payload["profile"].get("name") == "Garv" or any(row["object"] == "Garv" for row in payload["memories"])
         return Mock(status="completed", output_parsed=GeneratedTurn(reply="Your name is Garv.", facts=facts))
     client.responses.parse.side_effect = parse
     service = MessageService(sessions, settings, OpenAIResponseService(settings, client))
@@ -66,7 +68,7 @@ def test_openai_uses_existing_history_and_then_persistent_graph(sessions, settin
     small_context = settings.model_copy(update={"conversation_history_limit": 1})
     restarted = MessageService(sessions, small_context, OpenAIResponseService(small_context, client))
     assert restarted.process(incoming(3, content="Do you remember me?"))[0].text == "Your name is Garv."
-    assert payloads[-1]["memories"][0]["object"] == "Garv"
+    assert payloads[-1]["profile"]["name"] == "Garv"
     assert not any(row["text"] == "My name is Garv" for row in payloads[-1]["history"])
 
 

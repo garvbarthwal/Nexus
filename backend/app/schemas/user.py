@@ -15,6 +15,7 @@ class UserResponse(BaseModel):
     timezone_name: str | None = None
     display_name: str | None = None
     profile_name_updated_at: datetime | None = None
+    profile_name_message_id: int | None = None
     address: str | None = None
     gender: str | None = None
     registration_step: str | None = None

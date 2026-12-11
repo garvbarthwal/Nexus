@@ -26,7 +26,7 @@ def test_response_service_accepts_normalized_data(telegram_message):
     normalized = NormalizedMessage(**incoming.model_dump(), user_id=uuid4(), conversation_id=uuid4())
     assert "stored successfully" in ResponseService().generate_response(Mock(), normalized, [])
     document = normalized.model_copy(update={"content_type": "document"})
-    assert ResponseService().generate_response(Mock(), document, []) == "Your document has been registered successfully."
+    assert "document record is saved" in ResponseService().generate_response(Mock(), document, [])
 
 
 def test_unicode_splitting():

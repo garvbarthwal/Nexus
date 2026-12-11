@@ -101,7 +101,7 @@ class MemoryRepository:
                     or source.content_type != "text"):
                 continue
             is_name = fact.relation == "name" and fact.subject.casefold() in {"user", "you", "self", "i", "me"}
-            if is_name and user and user.profile_name_updated_at and source.created_at <= user.profile_name_updated_at:
+            if is_name and user and user.profile_name_updated_at and (source.created_at, source.telegram_message_id or 0) <= (user.profile_name_updated_at, user.profile_name_message_id or 0):
                 continue
             validated.append((source, fact))
         applied = 0

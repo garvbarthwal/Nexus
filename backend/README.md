@@ -8,7 +8,7 @@ Stop your polling worker with Ctrl+C before restarting it with the new code. Kee
 
 ```env
 OPENAI_API_KEY=your_openai_api_key
-OPENAI_MODEL=gpt-6.1-terra
+OPENAI_MODEL=gpt-6-luna
 OPENAI_TIMEOUT_SECONDS=45
 OPENAI_MAX_OUTPUT_TOKENS=4096
 MEMORY_CONTEXT_LIMIT=24

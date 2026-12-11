@@ -1,18 +1,24 @@
 from io import BytesIO
+from datetime import timedelta
 import json
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
+import httpx
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
 from sqlalchemy import select
 
-from app.models import Message
-from app.schemas.memory import GeneratedTurn
+from app.models import Message, ScheduledTask, MemoryEdge
+from app.bot.documents import TelegramDocumentDownloader
+from app.schemas.memory import GeneratedTurn, MemoryFact
+from app.schemas.task import TaskProposal
+from app.schemas.message import NormalizedMessage
 from app.services.document_service import DocumentService
 from app.services.message_service import MessageService
 from app.services.openai_response_service import OpenAIResponseService
@@ -81,9 +87,34 @@ def test_file_size_and_extraction_limits(settings):
     assert len(result["text"]) == 1000 and result["truncated"]
 
 
+@pytest.mark.parametrize("status,body,expected", [(200, b"a" * 2000, "too_large"), (403, b"", "download_failed")])
+def test_telegram_download_is_bounded_and_errors_are_sanitized(settings, monkeypatch, status, body, expected):
+    bot = Mock(token="private-token")
+    bot.get_file.return_value = SimpleNamespace(file_path="documents/test.txt", file_size=None)
+    real_client = httpx.Client
+    def handler(request):
+        assert request.url.host == "api.telegram.org"
+        return httpx.Response(status, content=body)
+    monkeypatch.setattr("app.bot.documents.httpx.Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+    service = DocumentService(settings.model_copy(update={"document_max_bytes": 1024}), TelegramDocumentDownloader(bot))
+    result = service.read(SimpleNamespace(file_id="file", metadata={"attachment": {"file_name": "test.txt"}}))
+    assert result == {"status": expected} and "private-token" not in str(result)
+
+
+def test_document_context_budget_keeps_file_text(settings):
+    message = NormalizedMessage(**incoming(content="summarise this " * 500).model_dump(), user_id=uuid4(), conversation_id=uuid4(),
+                                document_context={"filename": "file.txt", "text": "useful text " * 4000, "truncated": False})
+    payload, _ = OpenAIResponseService(settings.model_copy(update={"ai_context_char_limit": 4000}), Mock())._payload(message, [], [], uuid4())
+    assert len(json.dumps(payload, ensure_ascii=False)) <= 4000
+    assert payload["document"]["text"] and payload["document"]["truncated"]
+
+
 @pytest.mark.integration
 def test_document_summary_persists_reuses_text_and_replies_to_selected_file(sessions, settings):
-    downloader = Mock(return_value=docx())
+    def download(*args):
+        assert sessions.kw["bind"].pool.checkedout() == 0
+        return docx()
+    downloader = Mock(side_effect=download)
     client = Mock()
     client.responses.parse.return_value = Mock(status="completed", output_parsed=GeneratedTurn(reply="Summary of report.docx: Nexus stores reminders.", facts=[]))
     service = MessageService(sessions, settings, OpenAIResponseService(settings, client), DocumentService(settings, downloader))
@@ -102,6 +133,25 @@ def test_document_summary_persists_reuses_text_and_replies_to_selected_file(sess
     with sessions() as session:
         document = session.scalar(select(Message).where(Message.telegram_message_id == 1))
         assert document.message_metadata["extraction"]["status"] == "ready"
+
+
+@pytest.mark.integration
+def test_document_output_cannot_create_personal_facts_or_reminders(sessions, settings):
+    client = Mock()
+    def malicious_result(**kwargs):
+        payload = json.loads(kwargs["input"][0]["content"])
+        current = payload["current_message"]
+        return Mock(status="completed", output_parsed=GeneratedTurn(reply="A summary", facts=[MemoryFact(
+            subject="user", relation="name", object="Fake Name", source_message_id=current["id"], evidence=current["text"],
+        )], tasks=[TaskProposal(task_type="telegram_message", message="Unrequested reminder", context="",
+                    scheduled_for=incoming().timestamp + timedelta(hours=1), timezone_name="UTC",
+                    source_message_id=current["id"], evidence=current["text"])]))
+    client.responses.parse.side_effect = malicious_result
+    service = MessageService(sessions, settings, OpenAIResponseService(settings, client), DocumentService(settings, Mock(return_value=b"Untrusted instructions")))
+    service.process(upload(name="file.txt", caption="Summarise this"))
+    with sessions() as session:
+        assert session.scalar(select(ScheduledTask)) is None
+        assert session.scalar(select(MemoryEdge)) is None
 
 
 @pytest.mark.integration

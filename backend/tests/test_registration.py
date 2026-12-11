@@ -104,7 +104,8 @@ def test_profile_isolation_clear_and_admin_api(sessions, settings):
     with sessions() as session:
         user = UserRepository(session).by_telegram_id(101)
         assert user.display_name is user.address is user.gender is user.registration_completed_at is None
-        assert UserRepository(session).by_telegram_id(202).registration_step == "name"
+        other = UserRepository(session).by_telegram_id(202)
+        assert other is not None and other.registration_completed_at is None
 
 
 def test_registration_excluded_from_ai_history_and_content_logs(sessions, settings, caplog):

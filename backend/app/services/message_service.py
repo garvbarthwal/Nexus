@@ -137,9 +137,9 @@ class MessageService:
                 return []
             normalized = NormalizedMessage(**incoming.model_dump(), user_id=user.id, conversation_id=conversation.id)
             stored = repository.save_incoming(normalized)
-            old_name_version = user.profile_name_updated_at
+            old_name_version = (user.profile_name_updated_at, user.profile_name_message_id)
             local = self._command(repository, user, normalized, stored.id)
-            if user.profile_name_updated_at != old_name_version:
+            if (user.profile_name_updated_at, user.profile_name_message_id) != old_name_version:
                 MemoryRepository(session).clear_name(user.id)
             if local is not None:
                 prepared = []
@@ -184,7 +184,7 @@ class MessageService:
             if prepared.document is not None:
                 generated.tasks = []
                 generated.facts = []
-            if user.profile_name_updated_at != prepared.user.profile_name_updated_at:
+            if (user.profile_name_updated_at, user.profile_name_message_id) != (prepared.user.profile_name_updated_at, prepared.user.profile_name_message_id):
                 generated = GeneratedTurn(reply="Your profile changed while I was replying. Please send your question again so I can use the updated details.", facts=[])
                 body, kind = generated.reply, "profile_changed"
             if generated.tasks:
@@ -203,10 +203,12 @@ class MessageService:
                 current_name = memory_repository.current_name(user.id)
                 if current_name:
                     name, source = current_name
-                    if len(name) <= 100 and (user.profile_name_updated_at is None or source.created_at > user.profile_name_updated_at):
+                    if len(name) <= 100 and (user.profile_name_updated_at is None or (source.created_at, source.telegram_message_id or 0) > (user.profile_name_updated_at, user.profile_name_message_id or 0)):
                         user.display_name, user.profile_name_updated_at = name, source.created_at
+                        user.profile_name_message_id = source.telegram_message_id
             outgoing = self._queue(repository, conversation.id, prepared.incoming.telegram_chat_id,
-                                   body, {"kind": kind, "in_reply_to": str(stored.id)})
+                                   body, {"kind": kind, "in_reply_to": str(stored.id),
+                                          **({"document_id": str(prepared.document.id)} if prepared.document else {})})
             stored.message_metadata = {**stored.message_metadata, "response_state": "completed"}
             return outgoing
 
@@ -217,7 +219,9 @@ class MessageService:
         reply_id = incoming.attachment_metadata.get("reply_to_message", {}).get("message_id")
         if reply_id:
             target = repository.by_telegram_id(incoming.conversation_id, reply_id)
-            if target and target.role == "user" and target.content_type == "document" and target.message_metadata.get("kind") != "registration_input":
+            if target and target.role == "assistant" and target.message_metadata.get("document_id"):
+                target = repository.get(UUID(target.message_metadata["document_id"]))
+            if target and target.conversation_id == incoming.conversation_id and target.role == "user" and target.content_type == "document" and target.message_metadata.get("kind") != "registration_input":
                 return target
             return None
         text = incoming.content or ""

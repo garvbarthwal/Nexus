@@ -19,6 +19,7 @@ class User(Base):
     timezone_name: Mapped[str | None] = mapped_column(String(100))
     display_name: Mapped[str | None] = mapped_column(String(100))
     profile_name_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    profile_name_message_id: Mapped[int | None] = mapped_column(BigInteger)
     address: Mapped[str | None] = mapped_column(String(500))
     gender: Mapped[str | None] = mapped_column(String(80))
     registration_step: Mapped[str | None] = mapped_column(String(16))

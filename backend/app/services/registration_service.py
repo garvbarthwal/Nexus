@@ -73,6 +73,7 @@ class RegistrationService:
         attribute = "display_name" if field == "name" else field
         if field == "name" and (not editing or not skipped):
             user.profile_name_updated_at = incoming.timestamp
+            user.profile_name_message_id = incoming.telegram_message_id
         if editing:
             if not skipped:
                 setattr(user, attribute, text)
@@ -98,3 +99,4 @@ class RegistrationService:
         user.display_name = user.address = user.gender = user.registration_step = None
         user.registration_completed_at = None
         user.profile_name_updated_at = None
+        user.profile_name_message_id = None
